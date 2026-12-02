@@ -1,32 +1,86 @@
 {
   "config": {
-    "error": {
-      "cannot_connect": "Cannot connect to IMAP server",
-      "invalid_auth": "Invalid username or password"
-    },
     "step": {
       "user": {
-        "title": "Amazon Orders",
-        "description": "Configure IMAP access for Amazon order emails.  imap_folder is an optional field - leave blank for the root inbox, or provide a folder name to search a specific folder. Note that some email providers require 'INBOX/Folder name', others will accept simply 'Folder name'"
+        "title": "Amazon Order Status",
+        "description": "Connect to the mailbox that receives your Amazon order emails. Some providers (Gmail, iCloud, Yahoo) require an app password instead of your normal password.",
+        "data": {
+          "imap_server": "IMAP server",
+          "imap_port": "Port",
+          "username": "Email address or username",
+          "password": "Password",
+          "imap_folder": "Folder",
+          "update_interval": "Check for new mail every",
+          "mark_as_read": "Mark processed order emails as read"
+        },
+        "data_description": {
+          "imap_server": "For example imap.gmail.com",
+          "username": "What you log in to the mail server with; usually your full email address.",
+          "imap_folder": "Leave blank for the inbox. Some providers need a path such as INBOX/Amazon."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Mailbox password needed",
+        "description": "The mail server rejected the stored password for {username}. Enter the current password or app password.",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reconfigure": {
+        "title": "Mail server settings",
+        "description": "Change how Home Assistant connects to the mailbox. Tracked orders are kept.",
+        "data": {
+          "imap_server": "IMAP server",
+          "imap_port": "Port",
+          "username": "Email address or username",
+          "password": "Password"
+        }
       }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the IMAP server. Check the server name and port.",
+      "invalid_auth": "The server rejected the username or password.",
+      "folder_not_found": "That folder does not exist on the server. Folder names are case-sensitive."
+    },
+    "abort": {
+      "reauth_successful": "Password updated.",
+      "reconfigure_successful": "Mail server settings updated.",
+      "single_instance_allowed": "Already configured. Only one mailbox is supported."
     }
   },
   "options": {
     "step": {
-        "init": {
-          "title": "Amazon Order Options",
-          "description": "Configure how Home Assistant tracks and processes Amazon order emails.  delivered_retention_days  - How many days should HA track delivered orders?     update_interval - how often should HA check for delivery updates?     imap_folder - Optional email folder to search (leave empty for INBOX)."
+      "init": {
+        "title": "Amazon Order Status options",
+        "data": {
+          "update_interval": "Check for new mail every",
+          "delivered_retention_days": "Keep delivered orders for",
+          "stale_order_days": "Remove undelivered orders with no update after",
+          "mark_as_read": "Mark processed order emails as read",
+          "imap_folder": "Folder",
+          "trusted_senders": "Additional trusted senders"
+        },
+        "data_description": {
+          "stale_order_days": "Covers cancelled orders and deliveries Amazon never confirms by email. 0 keeps them until you purge them.",
+          "imap_folder": "Leave blank for the inbox. Changing the folder rescans its last 14 days.",
+          "trusted_senders": "Only mail from Amazon is read. If Amazon emails are forwarded to this mailbox from another account, list the forwarding addresses or domains here, separated by commas."
         }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the IMAP server to check the folder.",
+      "invalid_auth": "The server rejected the stored username or password.",
+      "folder_not_found": "That folder does not exist on the server. Folder names are case-sensitive."
     }
   },
   "services": {
     "purge_order": {
       "name": "Purge order",
-      "description": "Remove a specific order from tracking. The order will no longer appear in the Amazon Order Status sensors.",
+      "description": "Stop tracking an order. It disappears from the Amazon Order Status sensors.",
       "fields": {
         "order_id": {
           "name": "Order ID",
-          "description": "The Amazon order number to remove (e.g. 123-4567890-1234567). You can copy this from the sensor's order list."
+          "description": "The Amazon order number to remove, for example 123-4567890-1234567. It is listed in the sensors' orders attribute."
         }
       }
     }

@@ -1,0 +1,75 @@
+From: "Amazon.com" <order-update@amazon.com>
+To: alex@example.com
+Subject: Delivered 5 items: Computer Accessories, Computers
+Date: Tue, 24 Nov 2026 18:21:44 +0000
+Message-ID: <delivered@example.amazonses.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============7619361846549472359=="
+
+--===============7619361846549472359==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Your package was delivered!
+
+Alex - SPRINGFIELD, ST
+Order # 111-0000002-0000002
+
+Track package
+
+--===============7619361846549472359==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<!DOCTYPE html><html><head><meta charset=3D"utf-8"><title>Amazon.com</title><=
+/head>
+<body><table role=3D"presentation">
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fref%3Dpe_000_nav_logo&amp;H=3DEXAMPLEH&amp;ref_=3Dpe_00=
+0_000"><img alt=3D"" src=3D"https://m.media-amazon.com/images/G/01/example/lo=
+go.png"></a></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fgp%2Fcss%2Forder-history%3Fref_%3Dpe_000&amp;H=3DEXAMPL=
+EH&amp;ref_=3Dpe_000_000">Your Orders</a></td></tr>
+<tr><td><h1>Your package was delivered!</h1></td></tr>
+<tr><td><div style=3D"font-size:15px"><span>Alex - SPRINGFIELD, ST</span></di=
+v></td></tr>
+<tr><td><div style=3D"font-weight:400;line-height:21px"><span class=3D"rio-te=
+xt rio-text-2775"><span>Order&nbsp;#</span> <span>=E2=80=AB111-0000002-000000=
+2</span></span></div></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fprogress-tracker%2Fpackage%3F_encoding%3DUTF8%26orderId=
+%3D111-0000002-0000002%26packageIndex%3D0%26shipmentId%3DEXAMPLESHIP1%26vt%3D=
+EXAMPLEVT%26ref_%3Dpe_000_tp%26noPtRedirect%3D1&amp;H=3DEXAMPLEH&amp;ref_=3Dp=
+e_000_000" style=3D"color:#007185">Track package</a></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fyour-orders%2Forders%3Fref_%3Dpe_000&amp;H=3DEXAMPLEH&a=
+mp;ref_=3Dpe_000_000" style=3D"color:#007185">Your Orders</a></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fprogress-tracker%2Fpackage%3F_encoding%3DUTF8%26ingress=
+%3Demail%26intent%3Dfeedback%26itemId%3DEXAMPLEITEM%26orderId%3D111-0000002-0=
+000002%26packageIndex%3D0%26shipmentId%3DEXAMPLESHIP2%26ref_%3Dpe_000_fb&amp;=
+H=3DEXAMPLEH&amp;ref_=3Dpe_000_000" style=3D"color:#007185">It was great</a><=
+/td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fprogress-tracker%2Fpackage%3F_encoding%3DUTF8%26ingress=
+%3Demail%26intent%3Dfeedback%26itemId%3DEXAMPLEITEM%26orderId%3D111-0000002-0=
+000002%26packageIndex%3D0%26shipmentId%3DEXAMPLESHIP2%26ref_%3Dpe_000_fb&amp;=
+H=3DEXAMPLEH&amp;ref_=3Dpe_000_000" style=3D"color:#007185">Not so great</a><=
+/td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fgp%2Fhelp%2Fcustomer%2Fdisplay.html%3FnodeId%3D468496%2=
+6ref_%3Dpe_000&amp;H=3DEXAMPLEH&amp;ref_=3Dpe_000_000">Privacy Notice</a></td=
+></tr>
+</table></body></html>
+
+--===============7619361846549472359==--

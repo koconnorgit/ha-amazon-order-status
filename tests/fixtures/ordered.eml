@@ -1,0 +1,57 @@
+From: "Amazon.com" <auto-confirm@amazon.com>
+To: alex@example.com
+Subject: Ordered 1 item: Pet Supplies
+Date: Sat, 21 Nov 2026 17:12:43 +0000
+Message-ID: <ordered@example.amazonses.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============4883126551858575449=="
+
+--===============4883126551858575449==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Thanks for your order, Alex!
+
+Alex - SPRINGFIELD, ST
+Order # 111-0000001-0000001
+
+View or edit order
+https://www.amazon.com/your-orders/order-details
+
+--===============4883126551858575449==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<!DOCTYPE html><html><head><meta charset=3D"utf-8"><title>Amazon.com</title><=
+/head>
+<body><table role=3D"presentation">
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fref%3Dpe_000_nav_logo&amp;H=3DEXAMPLEH&amp;ref_=3Dpe_00=
+0_000"><img alt=3D"" src=3D"https://m.media-amazon.com/images/G/01/example/lo=
+go.png"></a></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fgp%2Fcss%2Forder-history%3Fref_%3Dpe_000&amp;H=3DEXAMPL=
+EH&amp;ref_=3Dpe_000_000">Your Orders</a></td></tr>
+<tr><td><h1>Thanks for your order, Alex!</h1></td></tr>
+<tr><td><div style=3D"font-size:15px"><span>Alex - SPRINGFIELD, ST</span></di=
+v></td></tr>
+<tr><td><div style=3D"font-weight:400;line-height:21px"><span class=3D"rio-te=
+xt rio-text-2775"><span>Order&nbsp;#</span> <span>=E2=80=AB111-0000001-000000=
+1</span></span></div></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fyour-orders%2Forder-details%3ForderID%3D111-0000001-000=
+0001%26ref_%3Dpe_000_od&amp;H=3DEXAMPLEH&amp;ref_=3Dpe_000_000" style=3D"colo=
+r:#007185">View or edit order</a></td></tr>
+<tr><td><a href=3D"https://www.amazon.com/gp/r.html?C=3DEXAMPLEC&amp;K=3DEXAM=
+PLEK&amp;M=3Durn:rtn:msg:example&amp;R=3DEXAMPLER&amp;T=3DC&amp;U=3Dhttps%3A%=
+2F%2Fwww.amazon.com%2Fgp%2Fhelp%2Fcustomer%2Fdisplay.html%3FnodeId%3D468496%2=
+6ref_%3Dpe_000&amp;H=3DEXAMPLEH&amp;ref_=3Dpe_000_000">Privacy Notice</a></td=
+></tr>
+</table></body></html>
+
+--===============4883126551858575449==--

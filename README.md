@@ -1,112 +1,87 @@
+# Amazon Order Status for Home Assistant
 
+Amazon Order Status tracks your Amazon orders in Home Assistant by reading the order emails Amazon sends you. It connects to your mailbox over IMAP, recognises "Ordered", "Shipped", "Out for delivery" and "Delivered" emails, and exposes the orders in each state as sensors, with a link to each order's tracking page.
 
+Email is used because Amazon has no public API for order tracking.
 
+## Features
 
-**Amazon Order Status Integration for Home Assistant**
+* Tracks order status from Amazon's order emails (amazon.com, plus UK "Dispatched" wording; German and French subjects are supported on a best-effort basis).
+* Only reads mail sent from Amazon addresses. Mail from other senders is never opened, tracked or marked as read.
+* Light on your mail server: after the first scan, each check only looks at messages that arrived since the last one, and only downloads the body of Amazon order emails.
+* Sensors keep their last values if the mail server is unreachable.
+* Fires an event when an order changes status, for notifications and automations.
+* Optional marking of processed order emails as read.
+* Configurable retention for delivered orders and automatic clean-up of orders that never get a "Delivered" email.
+* Everything is configured from the Home Assistant UI, including changing your password later.
 
-The Amazon Order Status integration allows Home Assistant to track your Amazon order emails and provide up-to-date information about delivery status. By connecting directly to your email via IMAP, the integration automatically detects when orders are received, shipped, and delivered, and provides quick links to the order tracking pages.
+## Installation
 
-We obtain this information via email as Amazon does not publish any public API that could be used for order tracking. 
-
-**Features**
-
-* Automatically track Amazon order delivery status.
-* Configurable polling interval to check for new order updates.
-* Optional automatic marking of processed emails as read.
-* Configurable retention for delivered orders.
-* Fully customizable options via Home Assistant's UI.
-
-**Installation**
-
-*Custom HACS Repository*
-
-Click here: 
+### HACS (custom repository)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=koconnorgit&repository=ha-amazon-order-status&category=integration)
 
-OR
+Or:
 
-   * Open HACS (Home Assistant Community Store) in Home Assistant
-   * Click the three dots menu (top right) and select Custom repositories
-   * Put koconnorgit/ha-amazon-order-status for Repository, and Integration for Category, then click "Add".
-   * Click "Explore and Download Repositories" in the lower right.  Search for "Amazon Order Status" and install
-   * Restart Home Assistant
+* Open HACS in Home Assistant.
+* Click the three dots menu (top right) and select **Custom repositories**.
+* Enter `koconnorgit/ha-amazon-order-status` for Repository and **Integration** for Category, then click **Add**.
+* Search for "Amazon Order Status" and install it.
+* Restart Home Assistant.
 
+### Manual
 
+Download the latest release from https://github.com/koconnorgit/ha-amazon-order-status/releases/latest and copy the `custom_components/amazon_order_status` folder into your Home Assistant `custom_components` directory, then restart Home Assistant.
 
+## Setup
 
-*Manual*
+* Go to **Settings → Devices & Services → Add Integration**.
+* Search for **Amazon Order Status**.
+* Enter your IMAP server, port, the email address or username you log in with, and your password.
 
-Download the Integration: https://github.com/koconnorgit/ha-amazon-order-status/releases/latest
+Some providers (Gmail, iCloud, Yahoo) require an app password instead of your normal password. For Google see https://support.google.com/accounts/answer/185833.
 
-Place the amazon_order_status folder in your Home Assistant custom_components directory:
-* Home Assistant Directory/custom_components/amazon_order_status/
+The first time it runs, the integration scans the last 14 days of mail in the folder. This happens in the background, so setup finishes straight away and the sensors fill in when the scan completes. After that, each check only looks at mail that arrived since the previous check.
 
-*Make sure it contains:*
-```
-* translations/en.json
-* __init\__.py
-* config_flow.py
-* coordinator.py
-* const.py
-* options_flow.py
-* manifest.json
-* sensor.py
-* services.yaml
-```
+Only one mailbox can be configured.
 
-****Restart Home Assistant to detect the new integration.****
+## Options
 
-**After the install, you must add the Integration:**
+Open the integration and choose **Configure** to change these at any time.
 
-* Go to Settings → Devices & Services → Add Integration.
+| Option | Description | Default |
+|---|---|---|
+| Check for new mail every | How often the mailbox is checked, in minutes. | 5 |
+| Keep delivered orders for | Days a delivered order stays in the Delivered sensor. | 30 |
+| Remove undelivered orders with no update after | Days after which an order that has not been delivered and has had no new email is dropped. Covers cancelled orders and deliveries Amazon never confirms. Set to 0 to keep them until you purge them. | 30 |
+| Mark processed order emails as read | Marks Amazon order emails as read once processed. Other mail is never touched. | On |
+| Folder | Folder to read instead of the inbox. Some providers need a path such as `INBOX/Amazon`. Changing it rescans the last 14 days of the new folder. | Inbox |
+| Additional trusted senders | Addresses or domains, separated by commas, to accept order emails from in addition to Amazon. Use this if Amazon emails are forwarded to this mailbox from another account. | Empty |
 
-* Search for Amazon Order Status.
+To change the server, port, username or password, open the integration's three dots menu and choose **Reconfigure**. If the mail server starts rejecting your password, Home Assistant asks for the new one.
 
-* Enter your IMAP server details, username, and password.
+## Sensors
 
-Configuration Options
+The integration creates five sensors:
 
-* *All options can be changed through the Integration Options dialog after adding the integration.*
+* `sensor.amazon_orders_ordered`
+* `sensor.amazon_orders_shipped`
+* `sensor.amazon_orders_out_for_delivery`
+* `sensor.amazon_orders_delivered`
+* `sensor.amazon_orders_last_updated`
 
-Option - Description
+`sensor.amazon_orders_last_updated` is the time of the last successful mailbox check. If the mail server is unreachable the other sensors keep their last values, and this timestamp shows how old they are.
 
-* ```delivered_retention_days```: 	How long Home Assistant should keep a record of delivered items. Default: 30 days.
-* ```update_interval```: 	How often Home Assistant should check your Amazon emails for order updates, in minutes. Default: 5 minutes.
-* ```mark_as_read```: 	If enabled, emails containing Amazon delivery updates will be automatically marked as read after processing. Default: True.
-* ```imap_folder```: Optional - Specify a folder to search for emails rather than the default INBOX.  If left blank, defaults to searching INBOX.  If a folder is specified (Either "Folder Name" or "INBOX/Folder Name" depending on provider) email searches will be limited to that folder. 
+The state of each of the other four is the number of orders in that status. Each has an `orders` attribute, a list with one entry per order:
 
-Upon initial installation, this integration will scan the previous 14 days worth of emails for Amazon order emails.  Depending on the volume of email in the inbox, this initial scan could take anywhere from a few seconds to a few minutes.  During this time, the integration dialog will display a spinning icon.  You can check the progress of the initial data load by looking at the console of your home assistant instance for debug log messages.  Once the initial data load is complete, the integration will keep track of its last-scanned date/time and perform only rapid scans of the messages recieved since the last check.
+* `order_id` - the Amazon order number
+* `subject` - the subject line of the latest email for the order, for example "Shipped 1 item: Pet Supplies"
+* `updated` - when that email was sent, as an ISO timestamp
+* `tracking_url` - link to the Amazon tracking page (or the order page before it ships)
 
-**Notes**
+The `orders` attribute is not stored in the recorder database.
 
-***Security Warning - Your IMAP password is stored in the .storage/core_config_entries along with, likely, many other secret values.  This is a cleartext file.  HA, by necessity, must store all secret data in such a way that, if your server is breached at the filesystem level, your secrets could be exposed.  You should be confident in the security of your HA installation (not exposed to the internet, no unencrypted backups of the .storage directory) before using this or any integration that asks for secret values.***
-
-*Note that some email providers (Google, most notably) require the use of a passcode (Google calls it an "App Password") for some third party applications to access your inbox, rather than your gmail/google workspace credentials.  See here for more information on how to create an app password in Google: https://support.google.com/accounts/answer/185833?hl=en*
-
-* Adjust ```update_interval``` depending on how frequently you want to poll your inbox. Setting this too low may result in unnecessary server load.
-
-* Option ```delivered_retention_days``` helps prevent the history from growing too large over time.
-
-Once configured, this integration creates 5 new sensors:
-
-* ```sensor.amazon_orders_delivered``` 
-* ```sensor.amazon_orders_out_for_delivery```
-* ```sensor.amazon_orders_ordered```
-* ```sensor.amazon_orders_shipped```
-* ```sensor.amazon_orders_last_updated```
-
-The ```sensor.amazon_orders_last_updated``` sensor contains a datestamp indicating the last email check.
-
-The remaining sensors contain the following attributes :
-* ```order_id``` (Amazon Order ID)
-* ```subject``` (contains a truncated order name taken from the subject line of the email)
-* ```updated``` (send date of the email - indicates the date/time of the most recent order update.  This will be an iso date stamp, which can be reformatted via templates in any way you choose. Some examples are below.)
-* ```tracking_url``` (provides the link back to the amazon order tracking page for that order.
-
-...these can be parsed though markdown or other methods to display the Order dates, tracking links, etc. on the dashboard.    Here is an example markdown card to display order information from the ```sensor.amazon_orders_ordered``` sensor:
-
-
+Example markdown card for `sensor.amazon_orders_ordered`:
 
 ```
 Amazon Orders – Ordered
@@ -120,9 +95,42 @@ _No orders in this state._
 {% endfor %}
 ```
 
-Occasionally Amazon ships packages through 3d party couriers and a "Delivered" email is never sent (or drastically delayed).  To account for this, you can manually delete orders from the database.  You can pass the order id to ```amazon_order_status.purge_order``` through dev tools, although it's easier to create a helper and script, and pass values to the script via a button card.
+## Events
 
-Create a Helper: 
+When an order is first seen or changes status, the integration fires `amazon_order_status_changed` with:
+
+* `order_id`
+* `old_status` - empty for a newly seen order
+* `new_status` - `Ordered`, `Shipped`, `Out for delivery` or `Delivered`
+* `subject`
+* `tracking_url`
+* `updated`
+
+Events are not fired for orders found during the first scan of a mailbox.
+
+Example: notify when a package is delivered.
+
+```
+alias: Amazon package delivered
+triggers:
+  - trigger: event
+    event_type: amazon_order_status_changed
+    event_data:
+      new_status: Delivered
+actions:
+  - action: notify.notify
+    data:
+      title: Amazon package delivered
+      message: "{{ trigger.event.data.subject }}"
+```
+
+## Removing an order
+
+Orders are removed automatically (see Options), but you can also remove one by hand with the `amazon_order_status.purge_order` action, passing its `order_id`. The action reports an error if that order is not being tracked.
+
+It can be called from Developer Tools, or from a dashboard using a helper and a script.
+
+Create a helper:
 * Go to Settings > Devices & Services > Helpers
 * Click Create Helper
 * Select "Text"
@@ -137,9 +145,9 @@ Then create a script:
 * Paste the following:
 ```
 sequence:
-  - data_template:
+  - action: amazon_order_status.purge_order
+    data:
       order_id: "{{ states('input_text.amazon_order_purge_id') }}"
-    action: amazon_order_status.purge_order
 alias: Purge Amazon Order
 description: ""
 ```
@@ -160,10 +168,8 @@ You can then leverage the helper and script in a dashboard to purge orders by or
         name: Purge order
         icon: mdi:delete
         tap_action:
-          action: call-service
-          service: script.turn_on
-          target:
-            entity_id: script.purge_amazon_order
+          action: perform-action
+          perform_action: script.purge_amazon_order
         hold_action:
           action: none
         show_state: false
@@ -236,10 +242,8 @@ cards:
         name: Purge order
         icon: mdi:delete
         tap_action:
-          action: call-service
-          service: script.turn_on
-          target:
-            entity_id: script.purge_amazon_order
+          action: perform-action
+          perform_action: script.purge_amazon_order
         hold_action:
           action: none
         show_state: false
@@ -247,3 +251,29 @@ cards:
 
 
 ```
+
+## Upgrading from 1.x
+
+Your entities, tracked orders and options carry over. Things that behave differently:
+
+* Only mail from Amazon addresses is read. If you forward Amazon emails from another account, add the forwarding address under **Additional trusted senders**.
+* Orders that have not been delivered and have had no email for 30 days are removed. Change or disable this under Options.
+* `amazon_order_status.purge_order` now reports an error for an unknown order instead of only writing a log message.
+* The login now uses a single "email address or username" field. Existing installs keep using the value they were already logging in with.
+* Tracking links point straight at Amazon instead of going through Amazon's click-tracking redirect.
+
+## Security notes
+
+Your IMAP password is stored in Home Assistant's `.storage/core.config_entries` file in clear text, as with any integration that needs a password. Use an app password where your provider offers one, and keep your Home Assistant instance and its backups secure.
+
+The sender check uses the email's From address. That keeps unrelated mail out, but a From address can be forged, so it is not proof that a message really came from Amazon. Links are only ever taken from `https` Amazon addresses, so a forged email cannot put a link to another site on your dashboard.
+
+## Development
+
+```
+pip install -r requirements_test.txt
+pytest
+ruff check . && ruff format --check .
+```
+
+The email fixtures under `tests/fixtures` are synthetic. If Amazon's emails for your country are not recognised, please open an issue with the subject lines (and, if you can, a sample email with personal details removed).
