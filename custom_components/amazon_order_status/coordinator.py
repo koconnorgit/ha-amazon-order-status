@@ -1,488 +1,257 @@
-"""Amazon Orders Data Coordinator."""
+"""Amazon Orders data coordinator."""
 
 from __future__ import annotations
 
-import imaplib
 import logging
-import re
-from datetime import datetime, timedelta, timezone
-import email.utils
-from email import message_from_bytes
-from email.header import decode_header
-from typing import Dict
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from homeassistant.core import HomeAssistant, callback
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
-import html
-from bs4 import BeautifulSoup
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_MARK_AS_READ, CONF_IMAP_FOLDER
+from .const import (
+    CONF_DELIVERED_RETENTION_DAYS,
+    CONF_IMAP_FOLDER,
+    CONF_IMAP_PORT,
+    CONF_IMAP_SERVER,
+    CONF_MARK_AS_READ,
+    CONF_PASSWORD,
+    CONF_STALE_ORDER_DAYS,
+    CONF_TRUSTED_SENDERS,
+    CONF_UPDATE_INTERVAL,
+    CONF_USERNAME,
+    DEFAULT_DELIVERED_RETENTION_DAYS,
+    DEFAULT_IMAP_PORT,
+    DEFAULT_MARK_AS_READ,
+    DEFAULT_STALE_ORDER_DAYS,
+    DEFAULT_UPDATE_INTERVAL,
+    EVENT_ORDER_STATUS_CHANGED,
+    STATUS_DELIVERED,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
+from .imap_client import ImapAuthError, ImapError, ImapSession, normalize_folder
+from .parser import parse_trusted_senders
+from .scanner import ScanResult, ScanState, scan_mailbox
 
 _LOGGER = logging.getLogger(__name__)
 
+type AmazonOrdersConfigEntry = ConfigEntry[AmazonOrdersCoordinator]
 
-def _parse_internaldate(internaldate_str: str) -> datetime | None:
-    """Parse IMAP INTERNALDATE string to timezone-aware UTC datetime."""
+LAST_CHECK_KEY = "last_check"
+ORDERS_KEY = "orders"
+FOLDER_KEY = "folder"
+UID_VALIDITY_KEY = "uid_validity"
+LAST_UID_KEY = "last_uid"
+
+
+def _as_utc(value: str | None) -> datetime | None:
+    """Parse a stored ISO timestamp to an aware UTC datetime."""
+    if not value:
+        return None
     try:
-        # Format: "08-Feb-2025 18:30:00 +0000" or "08-Feb-2025 10:30:00 -0800"
-        internaldate_str = internaldate_str.strip()
-        if len(internaldate_str) < 26:
-            return None
-        dt = datetime.strptime(internaldate_str[:20], "%d-%b-%Y %H:%M:%S")
-        tz_str = internaldate_str[20:].strip()
-        if not tz_str:
-            return dt.replace(tzinfo=timezone.utc)
-        sign = -1 if tz_str[0] == "-" else 1
-        hours = int(tz_str[1:3])
-        mins = int(tz_str[3:5]) if len(tz_str) >= 5 else 0
-        tz = timezone(timedelta(minutes=sign * (hours * 60 + mins)))
-        return dt.replace(tzinfo=tz).astimezone(timezone.utc)
-    except (ValueError, IndexError):
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
         return None
 
 
-def _to_utc(dt: datetime) -> datetime:
-    """Normalize a datetime to UTC for comparison."""
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-LAST_CHECK_KEY = "last_check"
-STORAGE_VERSION = 1
-STORAGE_KEY = "amazon_order_status"
-ORDERS_KEY = "orders"
+class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
+    """Fetch and track Amazon orders from order emails."""
 
-ORDER_REGEX = re.compile(
-    r"(?:Order|Purchase)\s*(?:#|number|ID|No\.?)?\s*[:#]?\s*"
-    r"([0-9]{3}-[0-9]{7}-[0-9]{7}|[0-9\-]{10,})",
-    re.IGNORECASE,
-)
+    config_entry: AmazonOrdersConfigEntry
 
-# IMAP INTERNALDATE format: "08-Feb-2025 18:30:00 +0000"
-INTERNALDATE_RE = re.compile(r'INTERNALDATE\s+"([^"]+)"', re.IGNORECASE)
-
-# English month abbreviations for IMAP date (RFC 3501); avoid locale-dependent strftime
-_IMAP_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-
-
-def _imap_date_str(dt: datetime) -> str:
-    """Return date in IMAP format dd-Mon-yyyy (English month) for SEARCH SINCE."""
-    return f"{dt.day:02d}-{_IMAP_MONTHS[dt.month - 1]}-{dt.year}"
-
-STATUS_MAP = {
-    "successfully placed your order": "Ordered",
-    "we've received your order": "Ordered",
-    "preparing your automatic refill order": "Ordered",
-    "automatic refill order": "Ordered",
-    "ordered": "Ordered",
-    "shipped": "Shipped",
-    "out for delivery": "Out for delivery",
-    "delivered": "Delivered",
-}
-
-def _select_folder(mail: imaplib.IMAP4, folder: str) -> None:
-    """Select an IMAP mailbox. Use standard select() when safe; otherwise send SELECT line ourselves.
-
-    For names with space or parentheses, imaplib sends SELECT Test folder (unquoted), which
-    FastMail rejects as 'Invalid modifier list'. Sending bytes via _command can be treated
-    as a literal. So we build and send the exact line: TAG SELECT "folder"\r\n via mail.send(),
-    then wait for the response and set state.
-    """
-    if any(c in folder for c in " ()"):
-        mail.untagged_responses = {}
-        quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
-        tag = mail._new_tag()
-        tag_str = tag.decode("ascii") if isinstance(tag, bytes) else tag
-        line = tag_str + " SELECT " + quoted + "\r\n"
-        mail.send(line.encode("utf-8"))
-        typ, data = mail._command_complete("SELECT", tag)
-        if typ != "OK":
-            msg = data[-1].decode("utf-8", "replace") if data and isinstance(data[-1], bytes) else str(data)
-            raise mail.error(
-                "Mailbox %r not found: %s. Check the folder name in integration options "
-                "(case-sensitive). Use INBOX for the main inbox, or try a path like INBOX.Test folder."
-                % (folder, msg)
-            )
-        mail.state = "SELECTED"
-    else:
-        mail.select(folder)
-
-
-class AmazonOrdersCoordinator(DataUpdateCoordinator):
-    """Coordinator to fetch and track Amazon orders via email."""
-
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
-        self.hass = hass
-        self.entry = entry
-        self._store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
-        self._orders: Dict[str, dict] = {}
-        self.delivered_retention_days = entry.options.get("delivered_retention_days", 7)
-        self._mark_as_read = entry.options.get(CONF_MARK_AS_READ, False)
-        # Get IMAP folder from options, default to "INBOX" if empty or not set
-        folder = entry.options.get(CONF_IMAP_FOLDER, "")
-        self._imap_folder = folder.strip() if folder and folder.strip() else "INBOX"
-        self.last_check: datetime | None = None
-
-        # Determine update interval from options or config entry, default 5 min
-        interval_minutes = entry.options.get(
-            "update_interval", entry.data.get("update_interval", 5)
-        )
-
+    def __init__(self, hass: HomeAssistant, entry: AmazonOrdersConfigEntry) -> None:
+        options = entry.options
+        interval = max(1, int(options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)))
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name="Amazon Order Status",
-            update_interval=timedelta(minutes=interval_minutes),
+            update_interval=timedelta(minutes=interval),
         )
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._orders: dict[str, dict[str, Any]] = {}
+        self._scan_state = ScanState()
+        self.last_check: datetime | None = None
 
-    """ Timestamp storage/retrieval functions to reduce email check time """
-    async def async_load_last_check(self) -> datetime | None:
-        stored = await self._store.async_load()
-        if stored and LAST_CHECK_KEY in stored:
-            return datetime.fromisoformat(stored[LAST_CHECK_KEY])
-        return None
+        self._folder = normalize_folder(options.get(CONF_IMAP_FOLDER))
+        self._mark_as_read = bool(options.get(CONF_MARK_AS_READ, DEFAULT_MARK_AS_READ))
+        self._retention_days = int(
+            options.get(CONF_DELIVERED_RETENTION_DAYS, DEFAULT_DELIVERED_RETENTION_DAYS)
+        )
+        self._stale_days = int(options.get(CONF_STALE_ORDER_DAYS, DEFAULT_STALE_ORDER_DAYS))
+        self._trusted_senders = parse_trusted_senders(options.get(CONF_TRUSTED_SENDERS))
 
-    async def async_load_stored_orders(self) -> None:
-        """Load persisted orders from storage."""
-        stored = await self._store.async_load()
-        if stored:
-            self._orders = stored.get(ORDERS_KEY, {})
-            _LOGGER.debug("Loaded %d stored Amazon orders", len(self._orders))
-        else:
-            self._orders = {}
-            _LOGGER.debug("No stored Amazon orders found")
+    async def async_load(self) -> None:
+        """Load persisted orders and scan position, and publish them.
 
-    async def async_save_state(self, last_check: datetime) -> None:
+        Orders are available immediately after a restart; the first mailbox
+        scan then runs in the background instead of holding up startup.
+        """
+        stored = await self._store.async_load() or {}
+        orders = stored.get(ORDERS_KEY)
+        self._orders = dict(orders) if isinstance(orders, dict) else {}
+        self._scan_state = ScanState(
+            folder=stored.get(FOLDER_KEY),
+            uid_validity=_as_int(stored.get(UID_VALIDITY_KEY)),
+            last_uid=_as_int(stored.get(LAST_UID_KEY)),
+            last_check=_as_utc(stored.get(LAST_CHECK_KEY)),
+        )
+        # Until the first scan completes, report when data was last known good.
+        self.last_check = self._scan_state.last_check
+        _LOGGER.debug("Loaded %d stored Amazon orders", len(self._orders))
+        self.async_set_updated_data(self._as_list())
+
+    async def _async_save(self) -> None:
+        state = self._scan_state
         await self._store.async_save(
             {
-                LAST_CHECK_KEY: last_check.isoformat(),
+                LAST_CHECK_KEY: state.last_check.isoformat() if state.last_check else None,
+                FOLDER_KEY: state.folder,
+                UID_VALIDITY_KEY: state.uid_validity,
+                LAST_UID_KEY: state.last_uid,
                 ORDERS_KEY: self._orders,
             }
         )
 
-    async def _async_update_data(self):
-        _LOGGER.debug("Coordinator update triggered at %s", datetime.now(timezone.utc))
+    def _as_list(self) -> list[dict[str, Any]]:
+        """Return orders in the shape the sensors and templates consume."""
+        return [{**order, "order_id": order_id} for order_id, order in self._orders.items()]
 
-        if not self._orders:
-            await self.async_load_stored_orders()
+    def _scan(self, state: ScanState, now: datetime) -> ScanResult:
+        """Blocking mailbox scan; runs in an executor thread."""
+        data = self.config_entry.data
+        with ImapSession(
+            data[CONF_IMAP_SERVER],
+            data.get(CONF_IMAP_PORT, DEFAULT_IMAP_PORT),
+            data[CONF_USERNAME],
+            data[CONF_PASSWORD],
+            self._folder,
+        ) as session:
+            return scan_mailbox(
+                session,
+                state,
+                now,
+                mark_as_read=self._mark_as_read,
+                trusted_senders=self._trusted_senders,
+            )
 
-        last_check = await self.async_load_last_check()
-        now = datetime.now(timezone.utc)
+    async def _async_update_data(self) -> list[dict[str, Any]]:
+        now = datetime.now(UTC)
+        try:
+            result = await self.hass.async_add_executor_job(self._scan, self._scan_state, now)
+        except ImapAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except ImapError as err:
+            # Entities keep their last values; see sensor.available.
+            raise UpdateFailed(str(err)) from err
+
+        changed = self._apply_updates(result)
+        changed |= self._purge_expired(now)
+
+        previous = self._scan_state
+        self._scan_state = ScanState(
+            folder=result.folder,
+            uid_validity=result.uid_validity,
+            last_uid=result.last_uid,
+            last_check=now,
+        )
         self.last_check = now
 
-        await self.hass.async_add_executor_job(
-            self._fetch_and_parse_emails,
-            last_check,
-            now,
+        position_moved = (
+            previous.folder != result.folder
+            or previous.uid_validity != result.uid_validity
+            or previous.last_uid != result.last_uid
         )
+        if changed or position_moved:
+            await self._async_save()
 
-        # Purge old delivered orders
-        self._purge_old_delivered_orders(now)
-
-        await self.async_save_state(now)
-
-        # Include order_id in each item so sensors and services can use it
-        return [{**v, "order_id": k} for k, v in self._orders.items()]
+        return self._as_list()
 
     @callback
-    def async_update_interval(self, minutes: int):
-        """Dynamically update the coordinator's refresh interval."""
-        self.update_interval = timedelta(minutes=minutes)
-        _LOGGER.debug("Coordinator update interval set to %d minutes", minutes)
-        self.hass.async_create_task(self.async_refresh())
+    def _apply_updates(self, result: ScanResult) -> bool:
+        """Merge scan results into the tracked orders. Returns True on change."""
+        changed = False
+        for update in result.updates:
+            for order_id in update.order_ids:
+                existing = self._orders.get(order_id)
+                if existing is not None:
+                    existing_updated = _as_utc(existing.get("updated"))
+                    if existing_updated is not None and update.received < existing_updated:
+                        continue
+
+                old_status = existing.get("status") if existing else None
+                new_order = {
+                    "status": update.status,
+                    "subject": update.subject,
+                    "updated": update.updated.isoformat(),
+                    "tracking_url": update.tracking_url
+                    or (existing.get("tracking_url") if existing else None),
+                }
+                if new_order == existing:
+                    continue
+                self._orders[order_id] = new_order
+                changed = True
+                _LOGGER.debug("Order %s: %s -> %s", order_id, old_status, update.status)
+
+                # A first scan of a mailbox reports history, not news.
+                if not result.initial and old_status != update.status:
+                    self.hass.bus.async_fire(
+                        EVENT_ORDER_STATUS_CHANGED,
+                        {
+                            "order_id": order_id,
+                            "old_status": old_status,
+                            "new_status": update.status,
+                            "subject": update.subject,
+                            "tracking_url": new_order["tracking_url"],
+                            "updated": new_order["updated"],
+                        },
+                    )
+        return changed
 
     @callback
-    def async_set_retention_days(self, days: int):
-        """Update delivered retention days and immediately purge old delivered orders."""
-        self.delivered_retention_days = days
-        _LOGGER.debug("Delivered retention days updated to %d", days)
-        self._purge_old_delivered_orders(datetime.now(timezone.utc))
+    def _purge_expired(self, now: datetime) -> bool:
+        """Drop delivered orders past retention and undelivered ones gone stale."""
+        delivered_cutoff = now - timedelta(days=self._retention_days)
+        stale_cutoff = now - timedelta(days=self._stale_days) if self._stale_days > 0 else None
 
-    @callback
-    def async_set_mark_as_read(self, mark_as_read: bool):
-        """Enable or disable marking emails as read."""
-        self._mark_as_read = mark_as_read
-        _LOGGER.debug("Mark as read option updated: %s", mark_as_read)
-
-        # Update the config entry safely
-        new_options = dict(self.entry.options)
-        new_options[CONF_MARK_AS_READ] = mark_as_read
-        self.hass.config_entries.async_update_entry(self.entry, options=new_options)
-
-    @callback
-    def async_set_imap_folder(self, folder: str):
-        """Update the IMAP folder to search."""
-        folder_clean = folder.strip() if folder and folder.strip() else "INBOX"
-        self._imap_folder = folder_clean
-        _LOGGER.debug("IMAP folder updated to: %s", self._imap_folder)
-
-        # Update the config entry safely
-        new_options = dict(self.entry.options)
-        new_options[CONF_IMAP_FOLDER] = folder
-        self.hass.config_entries.async_update_entry(self.entry, options=new_options)
-
-    @callback
-    def _purge_old_delivered_orders(self, now: datetime):
-        """Remove delivered orders older than retention period."""
-        if not self._orders:
-            return
-
-        retention_cutoff = now - timedelta(days=self.delivered_retention_days)
-        to_remove = [
-            order_id
-            for order_id, order in self._orders.items()
-            if order.get("status") == "Delivered"
-            and datetime.fromisoformat(order.get("updated")) < retention_cutoff
-        ]
+        to_remove: list[str] = []
+        for order_id, order in self._orders.items():
+            updated = _as_utc(order.get("updated"))
+            if updated is None:
+                continue
+            if order.get("status") == STATUS_DELIVERED:
+                if updated < delivered_cutoff:
+                    to_remove.append(order_id)
+            elif stale_cutoff is not None and updated < stale_cutoff:
+                to_remove.append(order_id)
 
         for order_id in to_remove:
-            _LOGGER.debug(
-                "Purging delivered order %s (older than %d days)",
-                order_id,
-                self.delivered_retention_days,
-            )
+            _LOGGER.debug("Removing expired order %s", order_id)
             self._orders.pop(order_id, None)
+        return bool(to_remove)
 
     async def async_purge_order(self, order_id: str) -> bool:
-        """Remove a specific order from tracking and persist state. Returns True if removed."""
-        if order_id not in self._orders:
+        """Stop tracking one order. Returns True if it was being tracked."""
+        if self._orders.pop(order_id, None) is None:
             return False
-        self._orders.pop(order_id, None)
         _LOGGER.debug("Purged order %s by user request", order_id)
-        now = self.last_check or datetime.now(timezone.utc)
-        await self.async_save_state(now)
-        self.async_set_updated_data(
-            [{**v, "order_id": k} for k, v in self._orders.items()]
-        )
+        await self._async_save()
+        # Publish without disturbing the polling schedule or failure state.
+        self.data = self._as_list()
+        self.async_update_listeners()
         return True
-
-    def _fetch_and_parse_emails(self, last_check: datetime | None, now: datetime):
-        """Connect to IMAP and parse Amazon emails."""
-        email_addr = self.entry.data["email"]
-        password = self.entry.data["password"]
-        imap_server = self.entry.data["imap_server"]
-        mark_as_read = self._mark_as_read
-
-        _LOGGER.debug("Connecting to IMAP server %s as %s", imap_server, email_addr)
-
-        mail = imaplib.IMAP4_SSL(imap_server)
-        mail.login(email_addr, password)
-        # Send SELECT with mailbox as a quoted string so IMAP4rev2 servers (e.g. FastMail)
-        # do not misparse the command as having an invalid modifier list (RFC 9051).
-        _select_folder(mail, self._imap_folder)
-        _LOGGER.debug("Selected IMAP folder: %s", self._imap_folder)
-
-        if last_check:
-            since = last_check
-            _LOGGER.debug("Checking emails since last run: %s", since)
-        else:
-            since = now - timedelta(days=14)
-            _LOGGER.debug("First run: checking last 14 days")
-
-        since_utc = _to_utc(since)
-        # IMAP SINCE is interpreted in the server's timezone (e.g. Gmail uses PST), so
-        # using the UTC date can ask for "future" emails and return 0. Use one day
-        # earlier so we always fetch recent emails; we filter by since_utc in Python.
-        since_date_imap = _imap_date_str(since_utc - timedelta(days=1))
-        # No charset for date-only criterion; some servers reject CHARSET with SINCE
-        typ, data = mail.search(None, f'(SINCE "{since_date_imap}")')
-
-        if typ != "OK":
-            _LOGGER.error("IMAP search failed")
-            mail.logout()
-            return
-
-        email_nums = data[0].split()
-        _LOGGER.debug(
-            "Found %d emails since %s (processing all; applying updates when email is newer than stored)",
-            len(email_nums),
-            since_date_imap,
-        )
-
-        for num in email_nums:
-            typ, msg_data = mail.fetch(num, "(BODY.PEEK[] INTERNALDATE)")
-            if typ != "OK" or not msg_data or not msg_data[0]:
-                _LOGGER.warning("Failed to fetch email %s", num)
-                continue
-
-            # Prefer INTERNALDATE (when mailbox received the message) over Date header
-            raw_response = msg_data[0][0]
-            if isinstance(raw_response, bytes):
-                raw_response = raw_response.decode(errors="ignore")
-            internaldate_utc = None
-            internaldate_match = INTERNALDATE_RE.search(raw_response)
-            if internaldate_match:
-                internaldate_utc = _parse_internaldate(internaldate_match.group(1))
-
-            msg = message_from_bytes(msg_data[0][1])
-            msg_date = msg.get("Date")
-            msg_datetime = None
-            if msg_date:
-                msg_datetime = email.utils.parsedate_to_datetime(msg_date)
-                if msg_datetime.tzinfo is None:
-                    msg_datetime = msg_datetime.replace(tzinfo=timezone.utc)
-                else:
-                    msg_datetime = msg_datetime.astimezone(timezone.utc)
-
-            received_utc = internaldate_utc if internaldate_utc is not None else msg_datetime
-            if received_utc is None:
-                _LOGGER.debug("Email %s: no INTERNALDATE or Date header, skipping", num)
-                continue
-
-            # Ignore emails that arrived before our last check (avoids re-adding purged orders)
-            if last_check is not None and received_utc < since_utc:
-                _LOGGER.debug(
-                    "Email %s: received %s before last check %s, skipping",
-                    num,
-                    received_utc,
-                    since_utc,
-                )
-                continue
-
-            subject = self._decode_header(msg.get("Subject", ""))
-            subject_lower = subject.lower()
-
-            status = self._status_from_subject(subject_lower)
-            if not status:
-                _LOGGER.debug(
-                    "Email %s: subject not recognized as order status, skipping: %s",
-                    num,
-                    subject[:80],
-                )
-                continue
-
-            body_text = self._extract_text(msg)
-            html_body = self._extract_html(msg)
-
-            # Collect order IDs from both plain text and HTML; many "shipped" emails
-            # put the order number only in the HTML part, so we must check both.
-            order_ids = list(
-                dict.fromkeys(
-                    ORDER_REGEX.findall(body_text)
-                    + (ORDER_REGEX.findall(html_body) if html_body else [])
-                )
-            )
-            if not order_ids:
-                _LOGGER.debug(
-                    "No order numbers found in email (subject: %s). "
-                    "Checked plain text (%d chars) and HTML (%d chars).",
-                    subject,
-                    len(body_text),
-                    len(html_body) if html_body else 0,
-                )
-                continue
-
-            tracking_url = self._extract_tracking_url(html_body) if html_body else None
-
-            updated_ts = (msg_datetime if msg_datetime is not None else received_utc).isoformat()
-            did_update = False
-            for order_id in order_ids:
-                # Only overwrite if we don't have this order or this email is newer than stored
-                existing = self._orders.get(order_id)
-                if existing:
-                    try:
-                        existing_updated = _to_utc(
-                            datetime.fromisoformat(existing["updated"])
-                        )
-                        if received_utc < existing_updated:
-                            _LOGGER.debug(
-                                "Order %s: skipping (email %s older than stored)",
-                                order_id,
-                                received_utc,
-                            )
-                            continue
-                    except (ValueError, TypeError):
-                        pass
-
-                self._orders[order_id] = {
-                    "status": status,
-                    "subject": subject,
-                    "updated": updated_ts,
-                    "tracking_url": tracking_url,
-                }
-                did_update = True
-                _LOGGER.debug(
-                    "Order %s → %s (%s) [tracking: %s]",
-                    order_id,
-                    status,
-                    subject,
-                    tracking_url,
-                )
-
-            if mark_as_read:
-                _LOGGER.debug("Marking email %s as read (order email processed)", num)
-                mail.store(num, "+FLAGS", "\\Seen")
-
-        mail.logout()
-
-    def _status_from_subject(self, subject: str) -> str | None:
-        """Determine order status from email subject."""
-        for key, value in STATUS_MAP.items():
-            if key in subject:
-                return value
-        return None
-
-    def _decode_header(self, value: str) -> str:
-        """Decode email headers safely."""
-        parts = decode_header(value)
-        decoded = ""
-        for text, encoding in parts:
-            if isinstance(text, bytes):
-                decoded += text.decode(encoding or "utf-8", errors="ignore")
-            else:
-                decoded += text
-        return decoded
-
-    def _extract_text(self, msg) -> str:
-        """Extract flattened text from email."""
-        if msg.is_multipart():
-            for part in msg.walk():
-                if part.get_content_type() in ("text/plain", "text/html"):
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        return payload.decode(errors="ignore")
-        else:
-            payload = msg.get_payload(decode=True)
-            if payload:
-                return payload.decode(errors="ignore")
-        return ""
-
-    def _extract_html(self, msg) -> str:
-        """Extract HTML body from email."""
-        if msg.is_multipart():
-            for part in msg.walk():
-                if part.get_content_type() == "text/html":
-                    payload = part.get_payload(decode=True)
-                    if payload:
-                        return payload.decode(errors="ignore")
-        else:
-            if msg.get_content_type() == "text/html":
-                payload = msg.get_payload(decode=True)
-                if payload:
-                    return payload.decode(errors="ignore")
-        return ""
-
-    def _extract_tracking_url(self, html_body: str) -> str | None:
-        """Extract Amazon tracking URL or order link from email HTML."""
-        soup = BeautifulSoup(html_body, "html.parser")
-
-        for link in soup.find_all("a", href=True):
-            text = link.get_text(" ", strip=True).lower()
-            href = html.unescape(link["href"])
-
-            # Case 1: Tracking links
-            if "track package" in text or "progress-tracker" in href:
-                match = re.search(
-                    r"https://www\.amazon\.com/progress-tracker/[^&\"]+",
-                    href,
-                )
-                if match:
-                    return match.group(0)
-                return href
-
-            # Case 2: Order management links
-            if "your-orders" in href and ("view" in text or "edit order" in text):
-                return href
-
-        return None
