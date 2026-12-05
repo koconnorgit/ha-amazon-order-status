@@ -77,7 +77,18 @@ def test_delivered_prefers_track_package_over_feedback_links() -> None:
         ("Zugestellt: „Widget…“", "Delivered"),
         ("Expédié : « Widget… »", "Shipped"),
         ("Livré : « Widget… »", "Delivered"),
+        # Dutch (issue #17)
+        ("Besteld: ‘Widget...’", "Ordered"),
+        ("Verzonden: ‘Widget...’", "Shipped"),
+        ('Onderweg voor bezorging: "Widget..." en 1 ander item', "Out for delivery"),
+        ("Bezorgd: ‘Widget...’", "Delivered"),
+        ("Bezorgd: ‘Niet storen deurhanger...’", "Delivered"),
+        # A keyword inside a longer keyword of another status does not count
+        ("Je pakket wordt vandaag bezorgd", "Out for delivery"),
         # Things that are not status updates
+        ("Je pakket kon niet worden bezorgd", None),
+        ("Je bestelling is geannuleerd", None),
+        ("Terugbetaling voor je bestelde artikel", None),
         ("Your package could not be delivered", None),
         ("Your refund for the undelivered item", None),
         ("Delivery attempted: action needed", None),
