@@ -37,8 +37,8 @@ _AMAZON_DOMAIN_RE = re.compile(
 # Subject keywords per language, per status. Amazon's subjects start with the
 # keyword ("Shipped 1 item: Pet Supplies", 'Shipped: "Item..."'); older and
 # Pharmacy mails use a phrase somewhere in the subject.
-# "en" is verified against real mail. "de" comes from issue #7 and "fr" is
-# community-supplied; corrections welcome.
+# "en" is verified against real mail. "de" comes from issue #7, "nl" from
+# issue #17 and "fr" is community-supplied; corrections welcome.
 SUBJECT_KEYWORDS: dict[str, dict[str, tuple[str, ...]]] = {
     "en": {
         STATUS_DELIVERED: ("delivered",),
@@ -63,10 +63,17 @@ SUBJECT_KEYWORDS: dict[str, dict[str, tuple[str, ...]]] = {
         STATUS_SHIPPED: ("expédié", "expédiée"),
         STATUS_ORDERED: ("commandé", "commande confirmée"),
     },
+    "nl": {
+        STATUS_DELIVERED: ("bezorgd", "afgeleverd"),
+        STATUS_OUT_FOR_DELIVERY: ("onderweg voor bezorging", "wordt vandaag bezorgd"),
+        STATUS_SHIPPED: ("verzonden",),
+        STATUS_ORDERED: ("besteld", "bestelling geplaatst"),
+    },
 }
 
 # Most advanced status first, so "Delivered" wins over "Ordered" when a
-# subject mentions both outside the item name.
+# subject mentions both outside the item name. A keyword that is only part of
+# a longer keyword's match ("bezorgd" in "wordt vandaag bezorgd") is ignored.
 _STATUS_PRIORITY = (
     STATUS_DELIVERED,
     STATUS_OUT_FOR_DELIVERY,
@@ -78,7 +85,8 @@ _STATUS_PRIORITY = (
 _NEGATIVE_RE = re.compile(
     r"\b(?:not|n't|unable to|failed to|attempt(?:ed)?|refund(?:ed)?|returns?|"
     r"returned|cancel(?:l?ed|lation)?|delay(?:ed)?|problem|issue|review|rate)\b"
-    r"|nicht\b|\bstorniert\b|\berstattung\b|\brembours|\bannul",
+    r"|nicht\b|\bstorniert\b|\berstattung\b|\brembours|\bannul"
+    r"|\bniet\b|\bgeannuleerd\b|\bterugbetal|\bvertraagd\b|\bretour",
     re.IGNORECASE,
 )
 
@@ -191,10 +199,21 @@ def status_from_subject(subject: str | None) -> str | None:
     head = _QUOTED_RE.sub(" ", subject)
     if _NEGATIVE_RE.search(head):
         return None
-    for pattern, status in _ANYWHERE_MATCHERS:
-        if pattern.search(head):
-            return status
-    return None
+
+    # (start, end, priority, status) for every keyword found.
+    matches = [
+        (m.start(), m.end(), priority, status)
+        for priority, (pattern, status) in enumerate(_ANYWHERE_MATCHERS)
+        for m in pattern.finditer(head)
+    ]
+    best: tuple[int, str] | None = None
+    for start, end, priority, status in matches:
+        shadowed = any(
+            s <= start and end <= e and (e - s) > (end - start) for s, e, _, _ in matches
+        )
+        if not shadowed and (best is None or priority < best[0]):
+            best = (priority, status)
+    return best[1] if best else None
 
 
 def extract_order_ids(*texts: str | None) -> tuple[str, ...]:
