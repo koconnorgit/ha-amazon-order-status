@@ -11,6 +11,7 @@ Email is used because Amazon has no public API for order tracking.
 * Light on your mail server: after the first scan, each check only looks at messages that arrived since the last one, and only downloads the body of Amazon order emails.
 * Sensors keep their last values if the mail server is unreachable.
 * Fires an event when an order changes status, for notifications and automations.
+* Watches more than one mailbox, with sensors for each and totals across all of them.
 * Optional marking of processed order emails as read.
 * Configurable retention for delivered orders and automatic clean-up of orders that never get a "Delivered" email.
 * Everything is configured from the Home Assistant UI, including changing your password later.
@@ -43,7 +44,11 @@ Some providers (Gmail, iCloud, Yahoo) require an app password instead of your no
 
 The first time it runs, the integration scans the last 14 days of mail in the folder. This happens in the background, so setup finishes straight away and the sensors fill in when the scan completes. After that, each check only looks at mail that arrived since the previous check.
 
-Only one mailbox can be configured.
+### More than one mailbox
+
+To watch another mailbox, for example a partner's, add the integration again with that mailbox's details. Each mailbox has its own sensors, options, password and scan schedule, and the same mailbox cannot be added twice.
+
+The first mailbox is called "Amazon Orders". Each further one is called "Amazon Orders (login name)", which you can rename from the integration's three dots menu.
 
 ## Options
 
@@ -62,7 +67,7 @@ To change the server, port, username or password, open the integration's three d
 
 ## Sensors
 
-The integration creates five sensors:
+The integration creates five sensors for each mailbox. For the first mailbox they are:
 
 * `sensor.amazon_orders_ordered`
 * `sensor.amazon_orders_shipped`
@@ -80,6 +85,21 @@ The state of each of the other four is the number of orders in that status. Each
 * `tracking_url` - link to the Amazon tracking page (or the order page before it ships)
 
 The `orders` attribute is not stored in the recorder database.
+
+The sensors of a further mailbox carry its name, for example `sensor.amazon_orders_sam_example_com_shipped` for the login `sam@example.com`.
+
+### Totals across mailboxes
+
+When two or more mailboxes are configured, four more sensors add them up:
+
+* `sensor.amazon_orders_total_ordered`
+* `sensor.amazon_orders_total_shipped`
+* `sensor.amazon_orders_total_out_for_delivery`
+* `sensor.amazon_orders_total_delivered`
+
+They have the same state and `orders` attribute as the per-mailbox sensors, and each order also has a `mailbox` entry naming the mailbox it came from. An order whose emails arrive in more than one mailbox is counted once, with the status from whichever mailbox has the latest email about it. To show every mailbox on one dashboard card, use these in place of the per-mailbox sensors in the examples below.
+
+The total sensors are removed when fewer than two mailboxes remain.
 
 Example markdown card for `sensor.amazon_orders_ordered`:
 
@@ -105,8 +125,10 @@ When an order is first seen or changes status, the integration fires `amazon_ord
 * `subject`
 * `tracking_url`
 * `updated`
+* `mailbox` - the name of the mailbox the email arrived in
+* `entry_id` - the ID of that mailbox's config entry
 
-Events are not fired for orders found during the first scan of a mailbox.
+Events are not fired for orders found during the first scan of a mailbox. If the emails for one order arrive in two configured mailboxes, each mailbox fires its own event.
 
 Example: notify when a package is delivered.
 
@@ -126,7 +148,7 @@ actions:
 
 ## Removing an order
 
-Orders are removed automatically (see Options), but you can also remove one by hand with the `amazon_order_status.purge_order` action, passing its `order_id`. The action reports an error if that order is not being tracked.
+Orders are removed automatically (see Options), but you can also remove one by hand with the `amazon_order_status.purge_order` action, passing its `order_id`. The order is removed from every mailbox tracking it. The action reports an error if that order is not being tracked.
 
 It can be called from Developer Tools, or from a dashboard using a helper and a script.
 

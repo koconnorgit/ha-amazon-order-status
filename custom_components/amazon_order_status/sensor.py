@@ -12,11 +12,28 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
-from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.entity_platform import (
+    AddConfigEntryEntitiesCallback,
+    AddEntitiesCallback,
+)
+from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .aggregate import DATA_AGGREGATOR, status_slug
 from .const import DOMAIN, STATUSES
 from .coordinator import AmazonOrdersConfigEntry, AmazonOrdersCoordinator
+
+
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: ConfigType,
+    async_add_entities: AddEntitiesCallback,
+    discovery_info: DiscoveryInfoType | None = None,
+) -> None:
+    """Set up the sensors that total all mailboxes; they belong to no one entry."""
+    if discovery_info is None:
+        return
+    hass.data[DATA_AGGREGATOR].async_platform_ready(async_add_entities)
 
 
 async def async_setup_entry(
@@ -24,7 +41,7 @@ async def async_setup_entry(
     entry: AmazonOrdersConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up Amazon Order Status sensors."""
+    """Set up the sensors of one mailbox."""
     coordinator = entry.runtime_data
     entities: list[SensorEntity] = [
         AmazonOrderStatusSensor(coordinator, status) for status in STATUSES
@@ -36,11 +53,17 @@ async def async_setup_entry(
 class AmazonOrdersEntity(CoordinatorEntity[AmazonOrdersCoordinator]):
     """Common behaviour for the integration's entities."""
 
-    def __init__(self, coordinator: AmazonOrdersCoordinator) -> None:
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: AmazonOrdersCoordinator, key: str) -> None:
         super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        # The first mailbox is titled "Amazon Orders", which keeps the entity
+        # IDs used since 1.x; further mailboxes are told apart by their title.
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, coordinator.config_entry.entry_id)},
-            name="Amazon Orders",
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
             manufacturer="Amazon",
             entry_type=DeviceEntryType.SERVICE,
         )
@@ -63,11 +86,9 @@ class AmazonOrderStatusSensor(AmazonOrdersEntity, SensorEntity):
     _unrecorded_attributes = frozenset({"orders"})
 
     def __init__(self, coordinator: AmazonOrdersCoordinator, status: str) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, status_slug(status))
         self._status = status
-        # Unique IDs and names are unchanged from 1.x so entity IDs carry over.
-        self._attr_unique_id = f"amazon_order_status_{status.lower().replace(' ', '_')}"
-        self._attr_name = f"Amazon Orders {status}"
+        self._attr_name = status
 
     def _orders(self) -> list[dict[str, Any]]:
         return [
@@ -102,9 +123,8 @@ class AmazonOrdersLastUpdatedSensor(AmazonOrdersEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
     def __init__(self, coordinator: AmazonOrdersCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = "amazon_order_status_last_updated"
-        self._attr_name = "Amazon Orders Last Updated"
+        super().__init__(coordinator, "last_updated")
+        self._attr_name = "Last Updated"
 
     @property
     def native_value(self) -> datetime | None:

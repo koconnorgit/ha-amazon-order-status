@@ -48,6 +48,11 @@ UID_VALIDITY_KEY = "uid_validity"
 LAST_UID_KEY = "last_uid"
 
 
+def storage_key(entry_id: str) -> str:
+    """Return the storage key holding one mailbox's orders and scan position."""
+    return f"{STORAGE_KEY}.{entry_id}"
+
+
 def _as_utc(value: str | None) -> datetime | None:
     """Parse a stored ISO timestamp to an aware UTC datetime."""
     if not value:
@@ -80,10 +85,12 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             hass,
             _LOGGER,
             config_entry=entry,
-            name="Amazon Order Status",
+            name=f"Amazon Order Status ({entry.title})",
             update_interval=timedelta(minutes=interval),
         )
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, storage_key(entry.entry_id)
+        )
         self._orders: dict[str, dict[str, Any]] = {}
         self._scan_state = ScanState()
         self.last_check: datetime | None = None
@@ -219,6 +226,8 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
                             "subject": update.subject,
                             "tracking_url": new_order["tracking_url"],
                             "updated": new_order["updated"],
+                            "mailbox": self.config_entry.title,
+                            "entry_id": self.config_entry.entry_id,
                         },
                     )
         return changed
