@@ -19,6 +19,12 @@ jobs:
           cache-dependency-path: "requirements_test.txt"
       - name: Install test requirements
         run: pip install -r requirements_test.txt
+      - name: Pin dependencies to the versions Home Assistant supports
+        # Unpinned, pip picks the newest release of libraries such as
+        # habluetooth, which can be ahead of the installed Home Assistant.
+        run: |
+          pip install -r requirements_test.txt \
+            -c "$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
       - name: Lint
         run: |
           ruff check .
