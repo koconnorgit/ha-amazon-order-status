@@ -47,7 +47,15 @@ OPTIONS = {
 
 
 def _entry() -> MockConfigEntry:
-    return MockConfigEntry(domain=DOMAIN, version=2, data=DATA, options=OPTIONS)
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title="Amazon Orders",
+        version=2,
+        minor_version=2,
+        unique_id="imap.example.org:alex@example.com",
+        data=DATA,
+        options=OPTIONS,
+    )
 
 
 async def test_user_flow_creates_entry(hass: HomeAssistant, mailbox: FakeMailbox) -> None:
@@ -63,6 +71,9 @@ async def test_user_flow_creates_entry(hass: HomeAssistant, mailbox: FakeMailbox
         "imap.example.org", 993, "alex@example.com", "secret", "Amazon"
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Amazon Orders"
+    assert result["result"].unique_id == "imap.example.org:alex@example.com"
+    assert result["result"].minor_version == 2
     assert result["data"] == DATA
     assert result["options"] == {
         "update_interval": 10,
@@ -98,11 +109,32 @@ async def test_user_flow_errors_then_recovers(
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-async def test_only_one_entry_allowed(hass: HomeAssistant) -> None:
+async def test_second_mailbox_can_be_added(hass: HomeAssistant, mailbox: FakeMailbox) -> None:
     _entry().add_to_hass(hass)
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.FORM
+
+    with patch(VALIDATE):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, "username": "Sam@Example.com"}
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Amazon Orders (Sam@Example.com)"
+    assert result["result"].unique_id == "imap.example.org:sam@example.com"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+
+async def test_same_mailbox_cannot_be_added_twice(hass: HomeAssistant) -> None:
+    _entry().add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    with patch(VALIDATE) as validate:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {**USER_INPUT, "username": "ALEX@example.com"}
+        )
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "single_instance_allowed"
+    assert result["reason"] == "already_configured"
+    validate.assert_not_called()
 
 
 async def test_reauth_flow_updates_password(hass: HomeAssistant, mailbox: FakeMailbox) -> None:
@@ -148,6 +180,27 @@ async def test_reconfigure_flow(hass: HomeAssistant, mailbox: FakeMailbox) -> No
     assert result["reason"] == "reconfigure_successful"
     assert entry.data == new
     assert entry.options == OPTIONS
+    assert entry.unique_id == "mail.example.net:alex"
+
+
+async def test_reconfigure_cannot_take_over_another_mailbox(hass: HomeAssistant) -> None:
+    _entry().add_to_hass(hass)
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        minor_version=2,
+        unique_id="imap.example.org:sam@example.com",
+        data={**DATA, "username": "sam@example.com"},
+        options=OPTIONS,
+    )
+    other.add_to_hass(hass)
+    result = await other.start_reconfigure_flow(hass)
+    with patch(VALIDATE) as validate:
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], DATA)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    validate.assert_not_called()
+    assert other.data["username"] == "sam@example.com"
 
 
 async def test_options_flow_reloads_without_touching_server(

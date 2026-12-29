@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Amazon Order Status",
-        "description": "Connect to the mailbox that receives your Amazon order emails. Some providers (Gmail, iCloud, Yahoo) require an app password instead of your normal password.",
+        "description": "Connect to the mailbox that receives your Amazon order emails. To watch more than one mailbox, add the integration again for each. Some providers (Gmail, iCloud, Yahoo) require an app password instead of your normal password.",
         "data": {
           "imap_server": "IMAP server",
           "imap_port": "Port",
@@ -45,7 +45,7 @@
     "abort": {
       "reauth_successful": "Password updated.",
       "reconfigure_successful": "Mail server settings updated.",
-      "single_instance_allowed": "Already configured. Only one mailbox is supported."
+      "already_configured": "This mailbox is already configured."
     }
   },
   "options": {

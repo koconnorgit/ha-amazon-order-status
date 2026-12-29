@@ -22,12 +22,13 @@ from custom_components.amazon_order_status.const import (
     EVENT_ORDER_STATUS_CHANGED,
     STORAGE_KEY,
 )
+from custom_components.amazon_order_status.coordinator import storage_key
 from custom_components.amazon_order_status.imap_client import (
     ImapAuthError,
     ImapConnectionError,
 )
 
-from .common import ORDER_1, ORDER_2, FakeMailbox, build_message, load_fixture
+from .common import ORDER_1, ORDER_2, FakeMailbox, FakeSession, build_message, load_fixture
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 
@@ -56,8 +57,9 @@ def _frozen_time(freezer):
 def _entry(**kwargs) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
-        title="Amazon Orders",
+        title=kwargs.pop("title", "Amazon Orders"),
         version=kwargs.pop("version", 2),
+        minor_version=kwargs.pop("minor_version", 2),
         data=kwargs.pop("data", DATA),
         options=kwargs.pop("options", OPTIONS),
         **kwargs,
@@ -109,22 +111,24 @@ async def test_setup_scans_mailbox_and_creates_sensors(
     # Mark-as-read was on.
     assert mailbox.seen == {1, 2, 3}
 
-    stored = hass_storage[STORAGE_KEY]["data"]
+    stored = hass_storage[storage_key(entry.entry_id)]["data"]
     assert stored["last_uid"] == 3
     assert stored["uid_validity"] == 1
     assert stored["folder"] == "INBOX"
     assert set(stored["orders"]) == {ORDER_1, ORDER_2}
 
-    # Entity and unique IDs are unchanged from 1.x.
+    # Entity IDs are unchanged from 1.x; unique IDs belong to the mailbox.
     registry = er.async_get(hass)
     assert (
         registry.async_get("sensor.amazon_orders_out_for_delivery").unique_id
-        == "amazon_order_status_out_for_delivery"
+        == f"{entry.entry_id}_out_for_delivery"
     )
     assert (
         registry.async_get("sensor.amazon_orders_last_updated").unique_id
-        == "amazon_order_status_last_updated"
+        == f"{entry.entry_id}_last_updated"
     )
+    # One mailbox needs no totals.
+    assert hass.states.get("sensor.amazon_orders_total_shipped") is None
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert len(devices) == 1
 
@@ -170,6 +174,8 @@ async def test_new_mail_updates_sensors_and_fires_event(
     assert "progress-tracker" in by_order[ORDER_1]["tracking_url"]
     assert by_order["111-0000003-0000003"]["old_status"] is None
     assert by_order["111-0000003-0000003"]["new_status"] == "Ordered"
+    assert by_order[ORDER_1]["mailbox"] == "Amazon Orders"
+    assert by_order[ORDER_1]["entry_id"] == entry.entry_id
 
 
 async def test_polling_runs_on_the_configured_interval(
@@ -250,7 +256,7 @@ async def test_outage_at_startup_still_loads_stored_orders(
         },
     }
     mailbox.fail_with = ImapConnectionError("down")
-    entry = _entry()
+    entry = _entry(minor_version=1)
     await _setup(hass, entry)
 
     assert entry.state is ConfigEntryState.LOADED
@@ -268,11 +274,13 @@ async def test_upgrade_from_1x_storage_does_not_resurrect_old_mail(
         "key": STORAGE_KEY,
         "data": {"last_check": "2026-11-25T11:00:00+00:00", "orders": {}},
     }
-    await _setup(hass, _entry())
+    entry = _entry(minor_version=1)
+    await _setup(hass, entry)
 
     assert _count(hass, "shipped") == "0"
     assert _count(hass, "delivered") == "0"
-    assert hass_storage[STORAGE_KEY]["data"]["last_uid"] == 3
+    assert hass_storage[storage_key(entry.entry_id)]["data"]["last_uid"] == 3
+    assert STORAGE_KEY not in hass_storage
 
 
 async def test_auth_failure_starts_reauth(hass: HomeAssistant, mailbox: FakeMailbox) -> None:
@@ -323,14 +331,15 @@ async def test_stale_expiry_can_be_disabled(
 
 async def test_purge_order_service(hass: HomeAssistant, mailbox: FakeMailbox, hass_storage) -> None:
     _fill(mailbox)
-    await _setup(hass, _entry())
+    entry = _entry()
+    await _setup(hass, entry)
 
     await hass.services.async_call(
         DOMAIN, "purge_order", {"order_id": f" {ORDER_1} "}, blocking=True
     )
     await hass.async_block_till_done()
     assert _count(hass, "shipped") == "0"
-    assert ORDER_1 not in hass_storage[STORAGE_KEY]["data"]["orders"]
+    assert ORDER_1 not in hass_storage[storage_key(entry.entry_id)]["data"]["orders"]
 
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(DOMAIN, "purge_order", {"order_id": ORDER_1}, blocking=True)
@@ -384,6 +393,8 @@ async def test_migrate_version_1_entry(hass: HomeAssistant, mailbox: FakeMailbox
     await _setup(hass, entry)
 
     assert entry.version == 2
+    assert entry.minor_version == 2
+    assert entry.unique_id == "imap.example.org:alex@example.com"
     assert entry.data == DATA
     mailbox.session_factory.assert_called_with(
         "imap.example.org", 993, "alex@example.com", "secret", "INBOX"
@@ -395,11 +406,188 @@ async def test_unload_and_remove(hass: HomeAssistant, mailbox: FakeMailbox, hass
     _fill(mailbox)
     entry = _entry()
     await _setup(hass, entry)
-    assert STORAGE_KEY in hass_storage
+    assert storage_key(entry.entry_id) in hass_storage
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert entry.state is ConfigEntryState.NOT_LOADED
 
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
+    assert storage_key(entry.entry_id) not in hass_storage
+
+
+async def test_migrate_2_0_entry_keeps_entities_and_orders(
+    hass: HomeAssistant, mailbox: FakeMailbox, hass_storage
+) -> None:
+    """2.0 had one shared storage file and unique IDs with no mailbox in them."""
+    entry = _entry(minor_version=1)
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    old = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "amazon_order_status_shipped",
+        config_entry=entry,
+        suggested_object_id="my_renamed_shipped",
+    )
+    hass_storage[STORAGE_KEY] = {
+        "version": 1,
+        "key": STORAGE_KEY,
+        "data": {
+            "last_check": "2026-11-25T11:00:00+00:00",
+            "folder": "INBOX",
+            "uid_validity": 1,
+            "last_uid": 0,
+            "orders": {
+                ORDER_1: {
+                    "status": "Shipped",
+                    "subject": "Shipped: x",
+                    "updated": "2026-11-24T10:00:00+00:00",
+                    "tracking_url": None,
+                }
+            },
+        },
+    }
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.minor_version == 2
+    assert entry.unique_id == "imap.example.org:alex@example.com"
     assert STORAGE_KEY not in hass_storage
+    assert ORDER_1 in hass_storage[storage_key(entry.entry_id)]["data"]["orders"]
+    # The existing entity is reused under its new unique ID, not duplicated.
+    assert registry.async_get(old.entity_id).unique_id == f"{entry.entry_id}_shipped"
+    assert hass.states.get(old.entity_id).state == "1"
+    assert hass.states.get("sensor.amazon_orders_shipped") is None
+
+
+OTHER_DATA = {**DATA, "username": "sam@example.com"}
+ORDER_3 = "111-0000003-0000003"
+
+
+@pytest.fixture
+def mailboxes():
+    """One fake mailbox per login name."""
+    boxes = {DATA["username"]: FakeMailbox(), OTHER_DATA["username"]: FakeMailbox()}
+    with patch(
+        "custom_components.amazon_order_status.coordinator.ImapSession",
+        side_effect=lambda host, port, username, password, folder: FakeSession(
+            boxes[username], folder
+        ),
+    ):
+        yield boxes
+
+
+def _second_entry() -> MockConfigEntry:
+    return _entry(data=OTHER_DATA, title="Amazon Orders (sam@example.com)")
+
+
+async def test_two_mailboxes_have_separate_sensors_and_totals(
+    hass: HomeAssistant, mailboxes: dict[str, FakeMailbox], hass_storage
+) -> None:
+    alex, sam = mailboxes["alex@example.com"], mailboxes["sam@example.com"]
+    _fill(alex)  # ORDER_1 shipped, ORDER_2 delivered
+    sam.add(build_message("Shipped: Lamp", order_id=ORDER_3))
+    first, second = _entry(), _second_entry()
+    await _setup(hass, first)
+    await _setup(hass, second)
+
+    assert _count(hass, "shipped") == "1"
+    assert _count(hass, "delivered") == "1"
+    assert hass.states.get("sensor.amazon_orders_sam_example_com_shipped").state == "1"
+    assert hass.states.get("sensor.amazon_orders_sam_example_com_delivered").state == "0"
+    assert hass.states.get("sensor.amazon_orders_sam_example_com_last_updated") is not None
+
+    total = hass.states.get("sensor.amazon_orders_total_shipped")
+    assert total.state == "2"
+    assert total.attributes["order_count"] == 2
+    assert {(o["order_id"], o["mailbox"]) for o in total.attributes["orders"]} == {
+        (ORDER_1, "Amazon Orders"),
+        (ORDER_3, "Amazon Orders (sam@example.com)"),
+    }
+    assert hass.states.get("sensor.amazon_orders_total_delivered").state == "1"
+    assert hass.states.get("sensor.amazon_orders_total_ordered").state == "0"
+    assert hass.states.get("sensor.amazon_orders_total_out_for_delivery").state == "0"
+
+    # Each mailbox keeps its own orders and scan position.
+    assert set(hass_storage[storage_key(first.entry_id)]["data"]["orders"]) == {ORDER_1, ORDER_2}
+    assert set(hass_storage[storage_key(second.entry_id)]["data"]["orders"]) == {ORDER_3}
+    assert len(dr.async_entries_for_config_entry(dr.async_get(hass), second.entry_id)) == 1
+
+    # News in one mailbox reaches the totals and names its mailbox.
+    events = async_capture_events(hass, EVENT_ORDER_STATUS_CHANGED)
+    sam.add(build_message("Delivered: Lamp", order_id=ORDER_3), received=NOW)
+    await second.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _count(hass, "delivered") == "1"
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "1"
+    assert hass.states.get("sensor.amazon_orders_total_delivered").state == "2"
+    assert [e.data["mailbox"] for e in events] == ["Amazon Orders (sam@example.com)"]
+    assert events[0].data["entry_id"] == second.entry_id
+
+
+async def test_totals_count_an_order_seen_in_two_mailboxes_once(
+    hass: HomeAssistant, mailboxes: dict[str, FakeMailbox]
+) -> None:
+    alex, sam = mailboxes["alex@example.com"], mailboxes["sam@example.com"]
+    alex.add(build_message("Shipped: x", date="Mon, 23 Nov 2026 10:00:00 +0000"))
+    sam.add(build_message("Shipped: x", date="Mon, 23 Nov 2026 10:00:00 +0000"))
+    sam.add(build_message("Delivered: x", date="Tue, 24 Nov 2026 10:00:00 +0000"))
+    await _setup(hass, _entry())
+    await _setup(hass, _second_entry())
+
+    # The mailbox with the latest news of the order decides its status.
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "0"
+    delivered = hass.states.get("sensor.amazon_orders_total_delivered")
+    assert delivered.state == "1"
+    assert delivered.attributes["orders"][0]["mailbox"] == "Amazon Orders (sam@example.com)"
+
+
+async def test_purge_order_covers_every_mailbox(
+    hass: HomeAssistant, mailboxes: dict[str, FakeMailbox]
+) -> None:
+    mailboxes["alex@example.com"].add(build_message("Shipped: x"))
+    mailboxes["sam@example.com"].add(build_message("Shipped: x"))
+    mailboxes["sam@example.com"].add(build_message("Shipped: Lamp", order_id=ORDER_3))
+    await _setup(hass, _entry())
+    await _setup(hass, _second_entry())
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "2"
+
+    await hass.services.async_call(DOMAIN, "purge_order", {"order_id": ORDER_1}, blocking=True)
+    await hass.async_block_till_done()
+    assert _count(hass, "shipped") == "0"
+    assert hass.states.get("sensor.amazon_orders_sam_example_com_shipped").state == "1"
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "1"
+
+
+async def test_totals_survive_reload_and_go_with_the_second_mailbox(
+    hass: HomeAssistant, mailboxes: dict[str, FakeMailbox], hass_storage
+) -> None:
+    _fill(mailboxes["alex@example.com"])
+    mailboxes["sam@example.com"].add(build_message("Shipped: Lamp", order_id=ORDER_3))
+    first, second = _entry(), _second_entry()
+    await _setup(hass, first)
+    await _setup(hass, second)
+    registry = er.async_get(hass)
+    assert registry.async_get("sensor.amazon_orders_total_shipped").config_entry_id is None
+
+    # While a mailbox is unloaded the totals cover the rest.
+    assert await hass.config_entries.async_unload(second.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "1"
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "2"
+
+    await hass.config_entries.async_remove(second.entry_id)
+    await hass.async_block_till_done()
+    assert storage_key(second.entry_id) not in hass_storage
+    assert storage_key(first.entry_id) in hass_storage
+    assert _count(hass, "shipped") == "1"
+    assert hass.states.get("sensor.amazon_orders_total_shipped") is None
+    assert registry.async_get("sensor.amazon_orders_total_shipped") is None
+
+    # Adding a mailbox again brings the totals back.
+    third = _second_entry()
+    await _setup(hass, third)
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "2"
