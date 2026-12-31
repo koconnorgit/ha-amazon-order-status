@@ -34,7 +34,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .imap_client import ImapAuthError, ImapError, ImapSession, normalize_folder
-from .parser import parse_trusted_senders
+from .parser import package_handles, parse_trusted_senders
 from .scanner import ScanResult, ScanState, scan_mailbox
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +46,11 @@ ORDERS_KEY = "orders"
 FOLDER_KEY = "folder"
 UID_VALIDITY_KEY = "uid_validity"
 LAST_UID_KEY = "last_uid"
+# Every order number of an entry that covers several orders; absent otherwise.
+ORDER_IDS_KEY = "order_ids"
+
+
+_EPOCH = datetime.min.replace(tzinfo=UTC)
 
 
 def storage_key(entry_id: str) -> str:
@@ -64,6 +69,14 @@ def _as_utc(value: str | None) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def order_ids_of(order_id: str, order: dict[str, Any]) -> list[str]:
+    """Return every order number an entry covers, the one it is keyed by first."""
+    others = order.get(ORDER_IDS_KEY)
+    if not isinstance(others, list):
+        return [order_id]
+    return list(dict.fromkeys([order_id, *(o for o in others if isinstance(o, str))]))
 
 
 def _as_int(value: Any) -> int | None:
@@ -121,6 +134,9 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         # Until the first scan completes, report when data was last known good.
         self.last_check = self._scan_state.last_check
         _LOGGER.debug("Loaded %d stored Amazon orders", len(self._orders))
+        # Also repairs orders stored before packages were recognised.
+        if self._merge_packages():
+            await self._async_save()
         self.async_set_updated_data(self._as_list())
 
     async def _async_save(self) -> None:
@@ -137,7 +153,19 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
 
     def _as_list(self) -> list[dict[str, Any]]:
         """Return orders in the shape the sensors and templates consume."""
-        return [{**order, "order_id": order_id} for order_id, order in self._orders.items()]
+        return [
+            {**order, "order_id": order_id, ORDER_IDS_KEY: order_ids_of(order_id, order)}
+            for order_id, order in self._orders.items()
+        ]
+
+    def _key_for(self, order_id: str) -> str | None:
+        """Return the key of the entry covering an order number, if tracked."""
+        if order_id in self._orders:
+            return order_id
+        for key, order in self._orders.items():
+            if order_id in order_ids_of(key, order):
+                return key
+        return None
 
     def _scan(self, state: ScanState, now: datetime) -> ScanResult:
         """Blocking mailbox scan; runs in an executor thread."""
@@ -168,6 +196,7 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             raise UpdateFailed(str(err)) from err
 
         changed = self._apply_updates(result)
+        changed |= self._merge_packages()
         changed |= self._purge_expired(now)
 
         previous = self._scan_state
@@ -195,7 +224,9 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         changed = False
         for update in result.updates:
             for order_id in update.order_ids:
-                existing = self._orders.get(order_id)
+                # The order may be tracked under another order's number.
+                key = self._key_for(order_id) or order_id
+                existing = self._orders.get(key)
                 if existing is not None:
                     existing_updated = _as_utc(existing.get("updated"))
                     if existing_updated is not None and update.received < existing_updated:
@@ -209,18 +240,21 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
                     "tracking_url": update.tracking_url
                     or (existing.get("tracking_url") if existing else None),
                 }
+                if existing is not None and ORDER_IDS_KEY in existing:
+                    new_order[ORDER_IDS_KEY] = existing[ORDER_IDS_KEY]
                 if new_order == existing:
                     continue
-                self._orders[order_id] = new_order
+                self._orders[key] = new_order
                 changed = True
-                _LOGGER.debug("Order %s: %s -> %s", order_id, old_status, update.status)
+                _LOGGER.debug("Order %s: %s -> %s", key, old_status, update.status)
 
                 # A first scan of a mailbox reports history, not news.
                 if not result.initial and old_status != update.status:
                     self.hass.bus.async_fire(
                         EVENT_ORDER_STATUS_CHANGED,
                         {
-                            "order_id": order_id,
+                            "order_id": key,
+                            ORDER_IDS_KEY: order_ids_of(key, new_order),
                             "old_status": old_status,
                             "new_status": update.status,
                             "subject": update.subject,
@@ -230,6 +264,57 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
                             "entry_id": self.config_entry.entry_id,
                         },
                     )
+        return changed
+
+    @callback
+    def _merge_packages(self) -> bool:
+        """Fold orders that travel in one package into a single entry.
+
+        The entry with the latest email survives and lists every order number.
+        Returns True on change.
+        """
+        changed = False
+        # Order number or shipment ID -> key of the entry it belongs to.
+        owners: dict[str, str] = {}
+        for key in list(self._orders):
+            order = self._orders[key]
+            handles = package_handles(order_ids_of(key, order), order.get("tracking_url"))
+
+            for other_key in {owners[h] for h in handles if h in owners}:
+                other = self._orders.pop(other_key)
+                order = self._orders.pop(key)
+                newer, older = (
+                    (order, other)
+                    if (_as_utc(order.get("updated")) or _EPOCH)
+                    >= (_as_utc(other.get("updated")) or _EPOCH)
+                    else (other, order)
+                )
+                survivor_key, absorbed_key = (
+                    (key, other_key) if newer is order else (other_key, key)
+                )
+                _LOGGER.debug(
+                    "Orders %s and %s share a package; tracking them as one",
+                    survivor_key,
+                    absorbed_key,
+                )
+                self._orders[survivor_key] = {
+                    **newer,
+                    "tracking_url": newer.get("tracking_url") or older.get("tracking_url"),
+                    ORDER_IDS_KEY: list(
+                        dict.fromkeys(
+                            [
+                                *order_ids_of(survivor_key, newer),
+                                *order_ids_of(absorbed_key, older),
+                            ]
+                        )
+                    ),
+                }
+                owners = {h: survivor_key if k == absorbed_key else k for h, k in owners.items()}
+                key = survivor_key
+                changed = True
+
+            for handle in handles:
+                owners[handle] = key
         return changed
 
     @callback
@@ -255,9 +340,14 @@ class AmazonOrdersCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         return bool(to_remove)
 
     async def async_purge_order(self, order_id: str) -> bool:
-        """Stop tracking one order. Returns True if it was being tracked."""
-        if self._orders.pop(order_id, None) is None:
+        """Stop tracking one order. Returns True if it was being tracked.
+
+        Orders sharing its package are one entry and go with it.
+        """
+        key = self._key_for(order_id)
+        if key is None:
             return False
+        del self._orders[key]
         _LOGGER.debug("Purged order %s by user request", order_id)
         await self._async_save()
         # Publish without disturbing the polling schedule or failure state.

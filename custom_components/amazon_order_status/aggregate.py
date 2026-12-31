@@ -20,6 +20,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, STATUSES
+from .parser import package_handles
 
 if TYPE_CHECKING:
     from .coordinator import AmazonOrdersConfigEntry, AmazonOrdersCoordinator
@@ -126,19 +127,39 @@ class OrderAggregator:
         """Return the orders in a status across all mailboxes.
 
         An order whose emails arrive in more than one mailbox is counted once,
-        using whichever mailbox has the most recent news of it.
+        using whichever mailbox has the most recent news of it. Entries that
+        share any order number are the same package.
         """
         merged: dict[str, dict[str, Any]] = {}
+        # Order number or shipment -> key in merged of the entry it belongs to.
+        owners: dict[str, str] = {}
         for coordinator in self._coordinators.values():
             mailbox = coordinator.config_entry.title
             for order in coordinator.data or ():
                 order_id = order.get("order_id")
-                current = merged.get(order_id)
-                if current is None or _updated(order) > _updated(current):
-                    merged[order_id] = {**order, "mailbox": mailbox}
+                handles = package_handles(
+                    order.get("order_ids") or [order_id], order.get("tracking_url")
+                )
+                rivals = dict.fromkeys(owners[h] for h in sorted(handles) if h in owners)
+                candidates = [*(merged.pop(key) for key in rivals), {**order, "mailbox": mailbox}]
+                # The first of equally recent entries wins.
+                best = max(candidates, key=_updated)
+                best["order_ids"] = list(
+                    dict.fromkeys(
+                        [
+                            best.get("order_id"),
+                            *(i for c in candidates for i in c.get("order_ids") or ()),
+                        ]
+                    )
+                )
+                key = best.get("order_id")
+                merged[key] = best
+                owners = {h: key if k in rivals else k for h, k in owners.items()}
+                owners.update(dict.fromkeys(handles, key))
         return [
             {
                 "order_id": order.get("order_id"),
+                "order_ids": order.get("order_ids"),
                 "subject": order.get("subject"),
                 "updated": order.get("updated"),
                 "tracking_url": order.get("tracking_url"),

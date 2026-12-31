@@ -80,11 +80,14 @@ The integration creates five sensors for each mailbox. For the first mailbox the
 The state of each of the other four is the number of orders in that status. Each has an `orders` attribute, a list with one entry per order:
 
 * `order_id` - the Amazon order number
+* `order_ids` - every order number the entry covers; more than one when Amazon packed several orders into one package (see below)
 * `subject` - the subject line of the latest email for the order, for example "Shipped 1 item: Pet Supplies"
 * `updated` - when that email was sent, as an ISO timestamp
 * `tracking_url` - link to the Amazon tracking page (or the order page before it ships)
 
 The `orders` attribute is not stored in the recorder database.
+
+Amazon sometimes packs items from several orders into one package. Each email about that package names only one of the orders, and not always the same one, but they all link to the same tracking page. The integration uses that link to recognise the package and tracks it as a single entry: `order_id` is one of the order numbers and `order_ids` lists all of them. Emails about any of those orders update that entry.
 
 The sensors of a further mailbox carry its name, for example `sensor.amazon_orders_sam_example_com_shipped` for the login `sam@example.com`.
 
@@ -120,6 +123,7 @@ _No orders in this state._
 When an order is first seen or changes status, the integration fires `amazon_order_status_changed` with:
 
 * `order_id`
+* `order_ids` - every order number in the package, as in the `orders` attribute
 * `old_status` - empty for a newly seen order
 * `new_status` - `Ordered`, `Shipped`, `Out for delivery` or `Delivered`
 * `subject`
@@ -148,7 +152,7 @@ actions:
 
 ## Removing an order
 
-Orders are removed automatically (see Options), but you can also remove one by hand with the `amazon_order_status.purge_order` action, passing its `order_id`. The order is removed from every mailbox tracking it. The action reports an error if that order is not being tracked.
+Orders are removed automatically (see Options), but you can also remove one by hand with the `amazon_order_status.purge_order` action, passing its `order_id`. The order is removed from every mailbox tracking it. Any of the order numbers of a combined package removes the whole entry. The action reports an error if that order is not being tracked.
 
 It can be called from Developer Tools, or from a dashboard using a helper and a script.
 

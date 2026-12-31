@@ -284,6 +284,42 @@ def extract_tracking_url(soup: BeautifulSoup) -> str | None:
     return tracker_link or order_link or fallback_link
 
 
+def package_link_ids(url: str | None) -> tuple[str | None, str | None]:
+    """Return the (order ID, shipment ID) a package tracking link points at.
+
+    Amazon can pack several orders into one package. Each email about that
+    package then names only one of the orders in its text, and not always the
+    same one, but every email links to the same package tracker.
+    """
+    if not url:
+        return None, None
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None, None
+    if "progress-tracker" not in parts.path:
+        return None, None
+    query = parse_qs(parts.query)
+    order_ids = extract_order_ids(*query.get("orderId", ()))
+    shipment_id = next((value.strip() for value in query.get("shipmentId", ())), "")
+    return (order_ids[0] if order_ids else None), (shipment_id or None)
+
+
+def package_handles(order_ids: Iterable[str], tracking_url: str | None) -> set[str]:
+    """Return everything that identifies the package an entry is about.
+
+    Two entries with a handle in common are the same package: they cover the
+    same order, link to the same shipment, or one links to the other's order.
+    """
+    handles = set(order_ids)
+    link_order_id, shipment_id = package_link_ids(tracking_url)
+    if link_order_id:
+        handles.add(link_order_id)
+    if shipment_id:
+        handles.add(f"shipment:{shipment_id}")
+    return handles
+
+
 def _part_text(part: EmailMessage | None) -> str:
     """Decode a text part, tolerating unknown or wrong charsets."""
     if part is None:
