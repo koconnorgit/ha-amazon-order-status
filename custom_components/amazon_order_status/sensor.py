@@ -94,6 +94,7 @@ class AmazonOrderStatusSensor(AmazonOrdersEntity, SensorEntity):
         return [
             {
                 "order_id": order.get("order_id"),
+                "order_ids": order.get("order_ids"),
                 "subject": order.get("subject"),
                 "updated": order.get("updated"),
                 "tracking_url": order.get("tracking_url"),

@@ -209,3 +209,23 @@ def test_body_with_unknown_charset_is_still_read() -> None:
     )
     body = parser.parse_body(parser.parse_message(raw))
     assert body.order_ids == ("112-1234567-1234567",)
+
+
+def test_package_link_ids() -> None:
+    url = (
+        "https://www.amazon.com/progress-tracker/package?_encoding=UTF8"
+        "&orderId=111-0000002-0000002&packageIndex=0&shipmentId=EXAMPLESHIP1&vt=X"
+    )
+    assert parser.package_link_ids(url) == ("111-0000002-0000002", "EXAMPLESHIP1")
+    # Order pages say nothing about which package an order travels in.
+    assert parser.package_link_ids(
+        "https://www.amazon.com/your-orders/order-details?orderID=111-0000002-0000002"
+    ) == (None, None)
+    assert parser.package_link_ids(
+        "https://www.amazon.com/progress-tracker/package?orderId=junk"
+    ) == (
+        None,
+        None,
+    )
+    assert parser.package_link_ids(None) == (None, None)
+    assert parser.package_link_ids("https://[bad") == (None, None)

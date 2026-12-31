@@ -591,3 +591,154 @@ async def test_totals_survive_reload_and_go_with_the_second_mailbox(
     third = _second_entry()
     await _setup(hass, third)
     assert hass.states.get("sensor.amazon_orders_total_shipped").state == "2"
+
+
+# --- Several orders in one package -------------------------------------------
+
+ORDER_A = "111-0000008-0000008"
+ORDER_B = "111-0000009-0000009"
+
+
+def _package_mail(subject: str, shown_order: str, date: str, *, shipment: str = "SHIP9") -> bytes:
+    """An email that shows one order number but links to ORDER_B's package."""
+    link = (
+        "https://www.amazon.com/progress-tracker/package?_encoding=UTF8"
+        f"&orderId={ORDER_B}&packageIndex=0&shipmentId={shipment}"
+    )
+    return build_message(
+        subject,
+        order_id=shown_order,
+        date=date,
+        html=f'<p>Order # {shown_order}</p><a href="{link}">Track package</a>',
+    )
+
+
+async def test_orders_sharing_a_package_are_tracked_as_one(
+    hass: HomeAssistant, mailbox: FakeMailbox, hass_storage
+) -> None:
+    mailbox.add(
+        build_message("Ordered: Bulbs", order_id=ORDER_A, date="Sat, 21 Nov 2026 10:00:00 +0000")
+    )
+    mailbox.add(
+        build_message("Ordered: Pens", order_id=ORDER_B, date="Sat, 21 Nov 2026 10:05:00 +0000")
+    )
+    entry = _entry()
+    await _setup(hass, entry)
+    assert _count(hass, "ordered") == "2"
+    events = async_capture_events(hass, EVENT_ORDER_STATUS_CHANGED)
+
+    # The shipped mail shows one order, the delivered mail the other.
+    mailbox.add(
+        _package_mail("Shipped 2 items: Bulbs, Pens", ORDER_A, "Mon, 23 Nov 2026 10:00:00 +0000"),
+        received=NOW,
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _count(hass, "ordered") == "0"
+    shipped = hass.states.get("sensor.amazon_orders_shipped")
+    assert shipped.state == "1"
+    assert shipped.attributes["orders"][0]["order_id"] == ORDER_A
+    assert shipped.attributes["orders"][0]["order_ids"] == [ORDER_A, ORDER_B]
+
+    mailbox.add(
+        _package_mail("Delivered 2 items: Bulbs, Pens", ORDER_B, "Tue, 24 Nov 2026 10:00:00 +0000"),
+        received=NOW,
+    )
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _count(hass, "shipped") == "0"
+    delivered = hass.states.get("sensor.amazon_orders_delivered")
+    assert delivered.state == "1"
+    assert delivered.attributes["orders"][0]["order_ids"] == [ORDER_A, ORDER_B]
+
+    assert [(e.data["order_id"], e.data["new_status"]) for e in events] == [
+        (ORDER_A, "Shipped"),
+        (ORDER_A, "Delivered"),
+    ]
+    assert events[-1].data["order_ids"] == [ORDER_A, ORDER_B]
+    assert hass_storage[storage_key(entry.entry_id)]["data"]["orders"][ORDER_A]["order_ids"] == [
+        ORDER_A,
+        ORDER_B,
+    ]
+
+    # Either order number purges the package.
+    await hass.services.async_call(DOMAIN, "purge_order", {"order_id": ORDER_B}, blocking=True)
+    await hass.async_block_till_done()
+    assert _count(hass, "delivered") == "0"
+
+
+async def test_package_split_across_stored_orders_is_repaired_on_load(
+    hass: HomeAssistant, mailbox: FakeMailbox, hass_storage
+) -> None:
+    """Orders stored by a version that did not recognise packages."""
+    entry = _entry()
+    link = f"https://www.amazon.com/progress-tracker/package?orderId={ORDER_B}&shipmentId=SHIP9"
+    hass_storage[storage_key(entry.entry_id)] = {
+        "version": 1,
+        "data": {
+            "last_check": NOW.isoformat(),
+            "folder": "INBOX",
+            "uid_validity": 1,
+            "last_uid": 0,
+            "orders": {
+                ORDER_A: {
+                    "status": "Shipped",
+                    "subject": "Shipped 2 items: Bulbs, Pens",
+                    "updated": "2026-11-23T10:00:00+00:00",
+                    "tracking_url": link,
+                },
+                ORDER_B: {
+                    "status": "Delivered",
+                    "subject": "Delivered 2 items: Bulbs, Pens",
+                    "updated": "2026-11-24T10:00:00+00:00",
+                    "tracking_url": link,
+                },
+                ORDER_1: {
+                    "status": "Shipped",
+                    "subject": "Shipped: x",
+                    "updated": "2026-11-24T10:00:00+00:00",
+                    "tracking_url": link.replace(ORDER_B, ORDER_1).replace("SHIP9", "SHIP1"),
+                },
+            },
+        },
+    }
+    await _setup(hass, entry)
+
+    assert _count(hass, "shipped") == "1"
+    delivered = hass.states.get("sensor.amazon_orders_delivered")
+    assert delivered.state == "1"
+    assert delivered.attributes["orders"][0]["order_id"] == ORDER_B
+    assert delivered.attributes["orders"][0]["order_ids"] == [ORDER_B, ORDER_A]
+    assert set(hass_storage[storage_key(entry.entry_id)]["data"]["orders"]) == {ORDER_B, ORDER_1}
+
+
+async def test_orders_from_one_checkout_stay_separate(
+    hass: HomeAssistant, mailbox: FakeMailbox
+) -> None:
+    """An order link naming another order is not evidence of a shared package."""
+    html = (
+        f"<p>Order # {ORDER_A}</p><p>Order # {ORDER_B}</p>"
+        f'<a href="https://www.amazon.com/your-orders/order-details?orderID={ORDER_A}">'
+        "View or edit order</a>"
+    )
+    mailbox.add(build_message("Ordered 2 items: Bulbs, Pens", order_id=ORDER_A, html=html))
+    await _setup(hass, _entry())
+
+    ordered = hass.states.get("sensor.amazon_orders_ordered")
+    assert ordered.state == "2"
+    assert [o["order_ids"] for o in ordered.attributes["orders"]] == [[ORDER_A], [ORDER_B]]
+
+
+async def test_totals_count_a_package_seen_in_two_mailboxes_once(
+    hass: HomeAssistant, mailboxes: dict[str, FakeMailbox]
+) -> None:
+    alex, sam = mailboxes["alex@example.com"], mailboxes["sam@example.com"]
+    alex.add(_package_mail("Shipped: x", ORDER_A, "Mon, 23 Nov 2026 10:00:00 +0000"))
+    sam.add(_package_mail("Delivered: x", ORDER_B, "Tue, 24 Nov 2026 10:00:00 +0000"))
+    await _setup(hass, _entry())
+    await _setup(hass, _second_entry())
+
+    assert hass.states.get("sensor.amazon_orders_total_shipped").state == "0"
+    delivered = hass.states.get("sensor.amazon_orders_total_delivered")
+    assert delivered.state == "1"
+    assert delivered.attributes["orders"][0]["order_ids"] == [ORDER_B, ORDER_A]
